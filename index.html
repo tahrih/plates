@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Plates</title>
+<meta name="description" content="Log what you eat through the day, one plate at a time.">
+<meta name="theme-color" content="#1b3a94">
+<meta name="apple-mobile-web-app-title" content="Plates">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<nav id="nav" aria-label="Main">
+  <a href="#today">Today</a><a href="#week">Week</a><a href="#plates">Plates</a><a href="#settings">Settings</a>
+</nav>
+<main id="view" tabindex="-1"><noscript>Plates needs JavaScript to run.</noscript></main>
+
+<dialog id="editor" aria-labelledby="ed-title">
+  <form id="form" method="dialog" novalidate>
+    <header class="ed-head">
+      <h2 id="ed-title">Add a plate</h2>
+      <button type="button" class="quiet" id="ed-close">Cancel</button>
+    </header>
+    <div class="ed-plate">
+      <div id="ed-preview"></div>
+      <div class="ed-photo">
+        <label class="btn" for="photo" id="photo-label">Add a photo</label>
+        <input type="file" id="photo" accept="image/*" class="vh">
+        <button type="button" class="quiet" id="photo-remove" hidden>Remove photo</button>
+      </div>
+    </div>
+    <label class="field">What did you eat?
+      <input id="name" list="names" autocomplete="off" maxlength="80" placeholder="Chicken tagine">
+    </label>
+    <datalist id="names"></datalist>
+    <p class="error" id="name-error" role="alert" hidden>Give the plate a name so you can find it again.</p>
+    <fieldset>
+      <legend>What was on it?</legend>
+      <p class="hint">Tap once for some, again for more. A fourth tap clears it.</p>
+      <div class="groups" id="groups"></div>
+    </fieldset>
+    <div class="row">
+      <label class="field">Day <input type="date" id="date" required></label>
+      <label class="field">Time <input type="time" id="time" required></label>
+    </div>
+    <fieldset>
+      <legend>Meal</legend>
+      <div class="seg" id="meal"></div>
+    </fieldset>
+    <div class="row" id="numbers" hidden>
+      <label class="field">Calories <input type="number" id="kcal" min="0" max="9999" inputmode="numeric"></label>
+      <label class="field">Protein (g) <input type="number" id="protein" min="0" max="999" inputmode="numeric"></label>
+    </div>
+    <label class="field">Note <input id="note" maxlength="200" autocomplete="off" placeholder="Optional"></label>
+    <footer class="ed-foot">
+      <button type="button" class="danger" id="delete" hidden>Delete plate</button>
+      <button type="submit" class="btn primary" id="save">Save plate</button>
+    </footer>
+  </form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
