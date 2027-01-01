@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Plates</title>
 <meta name="description" content="Log what you eat through the day, one plate at a time.">
 <meta name="theme-color" content="#1b3a94">
@@ -14,9 +14,10 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<nav id="nav" aria-label="Main">
+<nav id="nav" hidden aria-label="Main">
   <a href="#today">Today</a><a href="#week">Week</a><a href="#plates">Plates</a><a href="#settings">Settings</a>
 </nav>
+<p id="alert" role="alert" hidden></p>
 <main id="view" tabindex="-1"><noscript>Plates needs JavaScript to run.</noscript></main>
 
 <dialog id="editor" aria-labelledby="ed-title">
@@ -63,6 +64,8 @@
   </form>
 </dialog>
 <div id="toast" role="status" hidden></div>
+<script src="vault.js"></script>
+<script src="sync.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

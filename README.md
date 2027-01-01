@@ -13,17 +13,27 @@ There is nothing to build or install.
 
 ## Your data
 
-Meals and photos are stored in the browser on your device. They are never uploaded, and they are not in this repository. Each device has its own data, so use **Settings > Save a backup** to move between devices.
+This public repository holds only the app. Your meals are saved as JSON in a second repository that is **private**:
+
+- `data/2027-01.json`, one file for each month
+- `data/settings.json`
+- `photos/`
+
+Signing in takes a fine-grained GitHub access token limited to that private repository, with **Contents: Read and write**. The app refuses to save to a public repository.
+
+On each device, the token and meals are encrypted with your password (AES-GCM, with a key derived by PBKDF2). The app works offline and syncs when the connection returns. If two devices change the same plate, the newest change wins.
+
+Never put a token in this repository. If one leaks, revoke it at https://github.com/settings/personal-access-tokens.
 
 ## Files
 
 | File | What it does |
 |---|---|
-| `index.html` | Page shell and the add/edit form |
-| `app.css` | Look and layout, light and dark |
-| `app.js` | Storage, screens and actions |
-| `sw.js` | Makes it work offline |
-| `manifest.webmanifest`, `icons/` | Home screen install |
+| `index.html`, `app.css` | Page shell, form, look and layout |
+| `app.js` | Sign-in, screens and actions |
+| `vault.js` | Encrypted storage on the device |
+| `sync.js` | Saving to and reading from the private repository |
+| `sw.js`, `manifest.webmanifest`, `icons/` | Offline use and Home Screen install |
 
 To try it on your computer, run `python3 -m http.server` in this folder and open `http://localhost:8000`.
 

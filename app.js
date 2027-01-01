@@ -1,5 +1,5 @@
 'use strict';
-/* Plates: everything is stored in this browser (IndexedDB). Nothing is sent anywhere. */
+/* Plates: screens and actions. vault.js encrypts what is kept on the device, sync.js saves it to a private GitHub repository. */
 const GROUPS = [
   ['protein', 'Meat, fish, eggs, beans', '#c9402b'],
   ['veg', 'Vegetables', '#3b9450'],
@@ -26,33 +26,49 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const newId = () => crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
 
 /* ---------- storage ---------- */
-let db, meals = [], days = {}, prefs = { numbers: false, water: true, kcalTarget: 0, proteinTarget: 0, lastBackup: '' };
-const openDB = () => new Promise((ok, no) => {
-  const r = indexedDB.open('plates-tracker', 1);
-  r.onupgradeneeded = () => {
-    r.result.createObjectStore('meals', { keyPath: 'id' });
-    r.result.createObjectStore('days', { keyPath: 'date' });
-    r.result.createObjectStore('prefs', { keyPath: 'id' });
-  };
-  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
-});
-const all = s => new Promise((ok, no) => { const r = db.transaction(s).objectStore(s).getAll(); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
-const write = (s, fn) => new Promise((ok, no) => {
-  const t = db.transaction(s, 'readwrite'); fn(t.objectStore(s));
-  t.oncomplete = () => ok(); t.onerror = t.onabort = () => no(t.error);
-});
+let meals = [], days = {}, graves = new Map(), login = null;
+let prefs = { numbers: false, water: true, kcalTarget: 0, proteinTarget: 0, lastBackup: '', updated: 0 };
+let state = { shas: {}, dirty: {}, trash: [], lastSync: 0 };
+const DATE = /^\d{4}-\d\d-\d\d$/, TIME = /^([01]\d|2[0-3]):[0-5]\d$/, ID = /^[\w-]{1,64}$/;
+const amount = v => v === '' || v == null ? '' : Math.max(0, +v || 0);
+/* Check anything that comes from a file before using it. In JSON files "photo" is a path, in backups it is the picture. */
+const cleanMeal = m => m && ID.test(m.id) && typeof m.name === 'string' && DATE.test(m.date) && TIME.test(m.time) ? {
+  id: m.id, name: m.name.slice(0, 80), date: m.date, time: m.time, meal: MEALS.includes(m.meal) ? m.meal : mealAt(m.time),
+  groups: Object.fromEntries(GROUPS.map(([g]) => [g, Math.min(3, Math.max(0, Math.round(+m.groups?.[g]) || 0))])),
+  photo: /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(m.photo) ? m.photo : '', photoPath: /^photos\/[\w-]+\.jpg$/.test(m.photo) ? m.photo : '',
+  note: String(m.note || '').slice(0, 200), kcal: amount(m.kcal), protein: amount(m.protein), updated: +m.updated || 0 } : null;
+const cleanGrave = g => g && ID.test(g.id) && DATE.test(g.date) ? { id: g.id, date: g.date, deleted: true, updated: +g.updated || 0 } : null;
+const cleanDay = d => d && DATE.test(d.date) ? { date: d.date, water: Math.min(20, Math.max(0, Math.round(+d.water) || 0)), updated: +d.updated || 0 } : null;
+const cleanPrefs = p => ({ numbers: !!p.numbers, water: !!p.water, kcalTarget: +p.kcalTarget || 0, proteinTarget: +p.proteinTarget || 0, updated: +p.updated || 0 });
+
 async function load() {
-  meals = await all('meals'); days = {};
-  for (const d of await all('days')) days[d.date] = d;
-  Object.assign(prefs, (await all('prefs'))[0]);
+  meals = []; days = {}; graves = new Map();
+  for (const [k, v] of await Vault.all()) {
+    if (k === 'login') login = v; else if (k === 'p') Object.assign(prefs, v); else if (k === 's') Object.assign(state, v);
+    else if (k[0] === 'd') days[v.date] = v; else if (k[0] === 'm') v.deleted ? graves.set(v.id, v) : meals.push(v);
+  }
 }
+const saveState = () => Vault.put([['s', state]]);
+async function touch(...what) { for (const w of what) state.dirty[w] = (state.dirty[w] || 0) + 1 + Math.random(); await saveState(); Sync.soon(); }
 async function putMeal(m) {
-  await write('meals', s => s.put(m));
-  const i = meals.findIndex(x => x.id === m.id);
-  i < 0 ? meals.push(m) : meals[i] = m;
+  m.updated = Math.max(Date.now(), (graves.get(m.id)?.updated || 0) + 1);
+  await Vault.put([['m:' + m.id, m]]);
+  const was = meals.find(x => x.id === m.id); meals = meals.filter(x => x.id !== m.id); meals.push(m); graves.delete(m.id);
+  await touch(m.date.slice(0, 7), ...(was ? [was.date.slice(0, 7)] : []));
 }
-async function dropMeal(id) { await write('meals', s => s.delete(id)); meals = meals.filter(m => m.id !== id); }
-const savePrefs = () => write('prefs', s => s.put({ ...prefs, id: 'prefs' }));
+async function dropMeal(id) {
+  const m = meals.find(x => x.id === id); if (!m) return;
+  const g = { id, date: m.date, deleted: true, updated: Math.max(Date.now(), m.updated + 1) };
+  await Vault.put([['m:' + id, g]]); graves.set(id, g); meals = meals.filter(x => x.id !== id);
+  if (m.photoPath) state.trash.push(m.photoPath);
+  await touch(m.date.slice(0, 7));
+}
+async function undrop(m) {
+  if (m.photoPath) { if (state.trash.includes(m.photoPath)) state.trash = state.trash.filter(p => p !== m.photoPath); else m.photoPath = ''; }
+  await putMeal(m);
+}
+async function putDay(rec) { rec.updated = Date.now(); await Vault.put([['d:' + rec.date, rec]]); days[rec.date] = rec; await touch(rec.date.slice(0, 7)); }
+async function savePrefs() { prefs.updated = Date.now(); await Vault.put([['p', prefs]]); await touch('settings'); }
 const mealsOn = d => meals.filter(m => m.date === d).sort((a, b) => a.time.localeCompare(b.time));
 const failed = e => { console.error(e); toast('That could not be saved. Your device may be out of storage.'); };
 
@@ -170,17 +186,125 @@ function viewSettings() {
     <label class="switch"><input type="checkbox" data-pref="water" ${prefs.water ? 'checked' : ''}><span>Water<br><span class="hint">Count glasses on the Today page.</span></span></label>
     <label class="switch"><input type="checkbox" data-pref="numbers" ${prefs.numbers ? 'checked' : ''}><span>Calories and protein<br><span class="hint">Adds two optional fields to each plate. You enter the numbers yourself.</span></span></label>
     ${prefs.numbers ? `<div class="stack"><p class="hint">Daily targets are optional. Leave them empty to see totals only.</p><div class="row"><label class="field">Calories <input type="number" min="0" max="9999" inputmode="numeric" data-target="kcalTarget" value="${prefs.kcalTarget || ''}"></label><label class="field">Protein (g) <input type="number" min="0" max="999" inputmode="numeric" data-target="proteinTarget" value="${prefs.proteinTarget || ''}"></label></div></div>` : ''}</section>
-  <section class="pad"><h2>Backup</h2><div class="stack"><p>Your meals live only in this browser, on this device. Save a backup now and then, and use it to move to another phone or computer.</p>
+  <section class="pad"><h2>Your data on GitHub</h2><div class="stack"><p>Saved as JSON in your private repository <a href="https://github.com/${esc(login.repo)}" target="_blank" rel="noopener">${esc(login.repo)}</a>.</p>
+    <p class="hint" id="sync-line">${syncText()}</p>
+    <div class="btns"><button class="btn primary" data-sync>Sync now</button><button class="btn" data-lock>Lock</button><button class="btn" data-signout>Sign out of this device</button></div>
+    <form id="retoken"><label class="field">Replace the access token <input type="password" id="newtoken" autocomplete="off" placeholder="github_pat_..."></label><p class="hint" style="margin:.4rem 0 .7rem">Use this when the old one expires. <a href="${tokenLink()}" target="_blank" rel="noopener">Create a token on GitHub</a></p><button class="btn">Save token</button></form></div></section>
+  <section class="pad"><h2>Backup file</h2><div class="stack"><p>A copy to keep yourself. The file is not encrypted, so store it somewhere private.</p>
     <p class="hint">Last backup: ${prefs.lastBackup ? fmt(prefs.lastBackup, { day: 'numeric', month: 'long', year: 'numeric' }) : 'never'}</p>
-    <div class="btns"><button class="btn primary" data-backup>Save a backup</button><label class="btn" for="restore">Restore a backup</label><input class="vh" type="file" id="restore" accept=".json,application/json"></div>
-    <p class="hint">Restoring adds the saved plates to what is already here. Nothing is removed.</p>
-    <div><button class="btn" data-csv>Export as a spreadsheet (CSV)</button></div></div></section>
-  <section class="pad"><h2>Put it on your phone</h2><div class="stack"><p>iPhone: open this page in Safari, tap Share, then Add to Home Screen.</p><p>Android: open it in Chrome, tap the menu, then Add to Home screen.</p><p class="hint">It then opens like an app and works without internet. Do this before logging on iPhone, because Safari can clear the data of sites you have not opened for a week.</p></div></section></div>`;
+    <div class="btns"><button class="btn" data-backup>Save a backup</button><label class="btn" for="restore">Restore a backup</label><input class="vh" type="file" id="restore" accept=".json,application/json"><button class="btn" data-csv>Export as a spreadsheet (CSV)</button></div>
+    <p class="hint">Restoring adds the saved plates to what is already here. Nothing is removed.</p></div></section>
+  <section class="pad"><h2>Put it on your phone</h2><div class="stack"><p>iPhone: open this page in Safari, tap Share, then Add to Home Screen.</p><p>Android: open it in Chrome, tap the menu, then Add to Home screen.</p><p class="hint">Sign in from the Home Screen app, because on iPhone it keeps its own data.</p></div></section></div>`;
 }
+
+/* ---------- sync status ---------- */
+let sync = 'busy';
+const PROBLEMS = {
+  401: 'GitHub no longer accepts your access token. It may have expired. Add a new one in Settings.',
+  403: 'Your access token cannot write to the repository. Give it Contents: Read and write.',
+  404: 'GitHub cannot find the repository with this token. Check the name, and that the token includes it.',
+  429: 'GitHub asked the app to slow down. It will try again later.',
+  public: 'Your data repository is public, so nothing is being saved to it. Make it private on GitHub.',
+  broken: 'A data file on GitHub is not valid JSON, so syncing has stopped. Undo the last change to it on GitHub.',
+};
+const problem = s => PROBLEMS[s] || 'GitHub could not be reached properly. Try again in a few minutes.';
+const syncText = () => sync === 'busy' ? 'Syncing now.' : sync === 'ok' ? `Everything is saved on GitHub. Last synced at ${new Date(state.lastSync).toTimeString().slice(0, 5)}.`
+  : sync === 'offline' ? 'No connection. Your changes are safe on this device and will sync later.' : problem(sync);
+function syncStatus(s) {
+  sync = s; const quiet = ['busy', 'ok', 'offline', 429].includes(s), a = $('#alert');
+  if (s !== 'busy') { a.hidden = quiet; a.textContent = quiet ? '' : problem(s); }
+  const l = $('#sync-line'); if (l) l.textContent = syncText();
+}
+/* Redraw after another device's changes arrive, unless the person is in the middle of something */
+let stale = false;
+function changedElsewhere() {
+  if (!login) return;
+  if (ed.open || (view.contains(document.activeElement) && document.activeElement.tagName === 'INPUT')) { stale = true; return; }
+  stale = false; render();
+}
+
+/* ---------- sign in ---------- */
+const owner = location.hostname.endsWith('.github.io') ? location.hostname.split('.')[0] : '';
+const tokenLink = () => `https://github.com/settings/personal-access-tokens/new?name=Plates&description=Meal+tracker&expires_in=365&contents=write${owner ? '&target_name=' + owner : ''}`;
+const stay = '<label class="switch"><input type="checkbox" id="stay"><span>Keep this device unlocked<br><span class="hint">Skips the password here. Anyone who can use this device can then open your meals.</span></span></label>';
+function gate(title, sub, body) { $('#nav').hidden = true; $('#alert').hidden = true; view.innerHTML = `<section class="cloth"><h1>${title}</h1><p style="color:var(--on-cloth-2)">${sub}</p></section><div class="solo"><section class="pad">${body}</section></div>`; }
+function viewUnlock() {
+  gate('Plates is locked', 'Enter your password to see your meals.', `<form id="unlock" class="stack"><input class="vh" type="text" autocomplete="username" value="plates" tabindex="-1" aria-hidden="true">
+    <label class="field">Password <input type="password" id="pass" autocomplete="current-password" required></label><p class="error" id="gate-error" role="alert" hidden></p>${stay}<button class="btn primary">Unlock</button>
+    <button type="button" class="quiet" data-forgot>Forgot your password?</button></form>`);
+  $('#pass').focus();
+}
+function viewSetup() {
+  gate('Plates', 'Sign in with your own private storage on GitHub.', `<form id="setup" class="stack">
+    <ol class="steps"><li><b>Create a private repository</b><p>It holds your meals as JSON files. Only you can see it.</p><a class="btn" target="_blank" rel="noopener" href="https://github.com/new?name=plates-data&visibility=private&description=My+meals">Create plates-data</a><p class="hint">Already have one? Go to step 2.</p></li>
+    <li><b>Create an access token</b><p>Under Repository access, choose Only select repositories and pick plates-data. Contents should say Read and write. Then generate it and copy it.</p><a class="btn" target="_blank" rel="noopener" href="${tokenLink()}">Create a token</a></li>
+    <li><b>Sign in here</b>
+      <label class="field">Repository <input id="repo" autocapitalize="none" autocomplete="off" spellcheck="false" value="${owner ? esc(owner) + '/plates-data' : ''}" placeholder="username/plates-data" required></label>
+      <label class="field">Access token <input type="password" id="token" autocomplete="off" placeholder="github_pat_..." required></label>
+      <input class="vh" type="text" autocomplete="username" value="plates" tabindex="-1" aria-hidden="true">
+      <label class="field">Choose a password for this device <input type="password" id="pass" autocomplete="new-password" minlength="8" required></label><p class="hint">At least 8 characters. It encrypts your token and meals on this device and is never sent anywhere.</p>${stay}</li></ol>
+    <p class="error" id="gate-error" role="alert" hidden></p><button class="btn primary">Sign in</button></form>`);
+}
+const gateError = t => { const e = $('#gate-error'); e.textContent = t; e.hidden = false; };
+async function busy(form, label, job) {
+  const b = form.querySelector('.primary'), was = b.textContent; b.disabled = true; b.textContent = label; $('#gate-error').hidden = true;
+  try { await job(); } finally { b.disabled = false; b.textContent = was; }
+}
+/* Meals logged before sign-in existed were kept unencrypted. Bring them in, then remove that copy. */
+async function oldMeals() {
+  if (indexedDB.databases && !(await indexedDB.databases()).some(d => d.name === 'plates-tracker')) return null;
+  const old = await new Promise((ok, no) => { const r = indexedDB.open('plates-tracker', 1); let fresh = false; r.onupgradeneeded = () => fresh = true; r.onsuccess = () => { if (fresh || !r.result.objectStoreNames.contains('meals')) { r.result.close(); ok(null); } else ok(r.result); }; r.onerror = () => no(r.error); });
+  if (!old) return null;
+  const get = s => new Promise((ok, no) => { const r = old.transaction(s).objectStore(s).getAll(); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+  const out = { meals: await get('meals'), days: await get('days') }; old.close(); return out;
+}
+async function adopt(data) {
+  const at = Date.now(), ms = (data.meals || []).map(cleanMeal).filter(Boolean), ds = (data.days || []).map(cleanDay).filter(Boolean), months = new Set();
+  for (const m of ms) {
+    const was = meals.find(x => x.id === m.id); m.updated = Math.max(at, (graves.get(m.id)?.updated || 0) + 1);
+    if (was && was.photoPath && (!m.photo || m.photo === was.photo)) { m.photoPath = was.photoPath; m.photo = was.photo; }
+    else if (was?.photoPath) state.trash.push(was.photoPath);
+    if (was) months.add(was.date.slice(0, 7));
+    meals = meals.filter(x => x.id !== m.id); meals.push(m); graves.delete(m.id); months.add(m.date.slice(0, 7));
+  }
+  for (const d of ds) { d.water = Math.max(d.water, days[d.date]?.water || 0); d.updated = at; days[d.date] = d; months.add(d.date.slice(0, 7)); }
+  await Vault.put([...ms.map(m => ['m:' + m.id, m]), ...ds.map(d => ['d:' + d.date, d])]);
+  await touch(...months); return ms.length;
+}
+async function signIn(repo, token, password, remember) {
+  login = { repo, token };
+  try {
+    await Sync.check();
+    await Vault.create(password, remember); await Vault.put([['login', login]]);
+    const old = await oldMeals(); if (old) await adopt(old);
+    await touch('settings'); await Sync.now();
+  } catch (e) { login = null; $('#alert').hidden = true; await Vault.destroy(); meals = []; days = {}; graves = new Map(); state = { shas: {}, dirty: {}, trash: [], lastSync: 0 }; throw e; }
+  indexedDB.deleteDatabase('plates-tracker');
+}
+document.addEventListener('submit', async e => {
+  const f = e.target; if (!['setup', 'unlock', 'retoken'].includes(f.id)) return; e.preventDefault();
+  if (f.id === 'unlock') return busy(f, 'Unlocking', async () => {
+    if (!await Vault.unlock($('#pass').value, $('#stay').checked)) { gateError('That password is not right. Try again.'); $('#pass').select(); return; }
+    await load(); start();
+  });
+  if (f.id === 'setup') return busy(f, 'Signing in', async () => {
+    const repo = $('#repo').value.trim().replace(/^https:\/\/github\.com\//, '').replace(/(\.git)?\/?$/, '');
+    if (!/^[\w-]+\/[\w.-]+$/.test(repo)) return gateError('Write the repository as username/plates-data.');
+    if (!$('#token').value.trim()) return gateError('Paste the access token from step 2.');
+    if ($('#pass').value.length < 8) return gateError('Choose a password with at least 8 characters.');
+    try { await signIn(repo, $('#token').value.trim(), $('#pass').value, $('#stay').checked); start(true); }
+    catch (x) { console.warn(x); gateError(x.status === 401 ? 'GitHub does not accept this token. Copy it again, or create a new one.' : x.status === 'public' ? 'This repository is public. Make it private on GitHub, then sign in again.' : x instanceof TypeError ? 'GitHub could not be reached. Check your connection and try again.' : problem(x.status)); }
+  });
+  const t = $('#newtoken').value.trim(); if (!t) return;
+  const was = login; login = { ...login, token: t };
+  try { await Sync.check(); await Vault.put([['login', login]]); render(); toast('Token saved.'); Sync.quiet(); }
+  catch (x) { login = was; toast(x instanceof TypeError ? 'GitHub could not be reached. Try again.' : problem(x.status).replace(' Add a new one in Settings.', '')); }
+});
 
 const VIEWS = { today: viewToday, week: viewWeek, plates: viewPlates, settings: viewSettings };
 let route = 'today';
 function render(top) {
+  if (!login) return;
   const r = location.hash.slice(1); route = VIEWS[r] ? r : 'today';
   VIEWS[route](); landed = '';
   document.querySelectorAll('#nav a').forEach(a => a.hash === '#' + route ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
@@ -198,10 +322,10 @@ function toast(text, undo) {
 }
 
 /* ---------- editor ---------- */
-const ed = $('#editor'); let cur, mealTouched;
+const ed = $('#editor'); let cur, mealTouched, original;
 function openEditor(m) {
   const isNew = !m, time = day === today() ? clock() : '13:00';
-  cur = m ? structuredClone(m) : { id: newId(), name: '', date: day, time, meal: mealAt(time), groups: {}, photo: '', note: '', kcal: '', protein: '' };
+  cur = m ? structuredClone(m) : { id: newId(), name: '', date: day, time, meal: mealAt(time), groups: {}, photo: '', photoPath: '', note: '', kcal: '', protein: '' };
   cur.groups ||= {}; mealTouched = !isNew;
   $('#ed-title').textContent = isNew ? 'Add a plate' : 'Edit plate';
   $('#delete').hidden = isNew; $('#name-error').hidden = true;
@@ -210,7 +334,7 @@ function openEditor(m) {
   $('#numbers').hidden = !prefs.numbers;
   $('#names').innerHTML = library().map(p => `<option value="${esc(p.last.name)}">`).join('');
   $('#meal').innerHTML = MEALS.map(x => `<label><input type="radio" name="meal" value="${x}"><span>${x}</span></label>`).join('');
-  drawEditor(); ed.showModal(); ed.scrollTop = 0;
+  drawEditor(); original = cur.photo; ed.showModal(); ed.scrollTop = 0;
 }
 function drawEditor() {
   $('#ed-preview').innerHTML = plate(cur.groups, cur.photo);
@@ -255,15 +379,18 @@ $('#form').onsubmit = async e => {
   const num = f => { const v = $('#' + f).value; return v === '' ? '' : Math.max(0, Math.round(+v) || 0); };
   let date = $('#date').value || day; if (date > today()) date = today();
   Object.assign(cur, { name, date, time: $('#time').value || clock(), note: $('#note').value.trim(), kcal: num('kcal'), protein: num('protein') });
+  const prev = meals.find(m => m.id === cur.id); // sync may have moved its photo while the form was open
+  if (cur.photo === original) { if (prev) { cur.photo = prev.photo; cur.photoPath = prev.photoPath; } }
+  else { if (prev?.photoPath) state.trash.push(prev.photoPath); cur.photoPath = ''; }
   try { await putMeal(cur); } catch (x) { ed.close(); return failed(x); }
   landed = cur.id; ed.close();
   if (route === 'today') day = cur.date;
   render(); toast('Plate saved.');
 };
 $('#delete').onclick = async () => {
-  const gone = cur; ed.close();
+  const gone = meals.find(m => m.id === cur.id); ed.close(); if (!gone) return;
   try { await dropMeal(gone.id); } catch (x) { return failed(x); }
-  render(); toast('Plate deleted.', async () => { await putMeal(gone).catch(failed); render(); });
+  render(); toast('Plate deleted.', async () => { await undrop(gone).catch(failed); render(); });
 };
 
 /* ---------- actions ---------- */
@@ -271,7 +398,7 @@ async function again(id) {
   const src = meals.find(m => m.id === id); if (!src) return;
   if (route === 'plates') day = today();
   const time = day === today() ? clock() : src.time;
-  const m = { ...structuredClone(src), id: newId(), date: day, time, meal: day === today() ? mealAt(time) : src.meal, photo: '', note: '' };
+  const m = { ...structuredClone(src), id: newId(), date: day, time, meal: day === today() ? mealAt(time) : src.meal, photo: '', photoPath: '', note: '' };
   try { await putMeal(m); } catch (x) { return failed(x); }
   landed = m.id; go('today'); scrollTo(0, 0);
   toast(`${m.name} added.`, async () => { await dropMeal(m.id).catch(failed); render(); });
@@ -283,18 +410,8 @@ function download(name, text, type) {
 async function restore(file) {
   let data; try { data = JSON.parse(await file.text()); } catch { }
   if (data?.app !== 'plates' || !Array.isArray(data.meals)) return toast('That is not a Plates backup. Choose a file named plates-backup.');
-  const date = /^\d{4}-\d\d-\d\d$/, time = /^([01]\d|2[0-3]):[0-5]\d$/, n = v => v === '' || v == null ? '' : Math.max(0, +v || 0);
-  const good = data.meals.filter(m => m && typeof m.id === 'string' && typeof m.name === 'string' && date.test(m.date) && time.test(m.time)).map(m => ({
-    id: m.id, name: m.name.slice(0, 80), date: m.date, time: m.time, meal: MEALS.includes(m.meal) ? m.meal : mealAt(m.time),
-    groups: Object.fromEntries(GROUPS.map(([g]) => [g, Math.min(3, Math.max(0, Math.round(+m.groups?.[g]) || 0))])),
-    photo: /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(m.photo) ? m.photo : '', note: String(m.note || '').slice(0, 200), kcal: n(m.kcal), protein: n(m.protein) }));
-  const ws = (Array.isArray(data.days) ? data.days : []).filter(d => d && date.test(d.date)).map(d => ({ date: d.date, water: Math.min(20, Math.max(0, Math.round(+d.water) || 0)) }));
-  try {
-    await write('meals', s => good.forEach(m => s.put(m)));
-    await write('days', s => ws.forEach(d => s.put({ ...d, water: Math.max(d.water, days[d.date]?.water || 0) })));
-    await load();
-  } catch (x) { return failed(x); }
-  render(); toast(`${plural(good.length, 'plate')} restored.`);
+  let n; try { n = await adopt(data); } catch (x) { return failed(x); }
+  render(); toast(`${plural(n, 'plate')} restored.`);
 }
 view.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
@@ -306,11 +423,18 @@ view.addEventListener('click', async e => {
   else if (d.goto) { day = d.goto; go('today'); }
   else if (d.cup) {
     const c = +d.cup, was = days[day]?.water || 0, rec = { date: day, water: c === was ? c - 1 : c };
-    try { await write('days', s => s.put(rec)); } catch (x) { return failed(x); }
-    days[day] = rec; render(); view.querySelector(`[data-cup="${c}"]`)?.focus({ preventScroll: true });
+    try { await putDay(rec); } catch (x) { return failed(x); }
+    render(); view.querySelector(`[data-cup="${c}"]`)?.focus({ preventScroll: true });
   } else if ('backup' in d) {
-    download(`plates-backup-${today()}.json`, JSON.stringify({ app: 'plates', version: 1, meals, days: Object.values(days) }), 'application/json');
+    download(`plates-backup-${today()}.json`, JSON.stringify({ app: 'plates', version: 2, meals, days: Object.values(days) }), 'application/json');
     prefs.lastBackup = today(); await savePrefs().catch(failed); render(); toast('Backup saved to your downloads.');
+  } else if ('sync' in d) { await Sync.quiet(); if (sync === 'ok') toast('Synced.'); }
+  else if ('lock' in d) { await Vault.lock(); location.reload(); }
+  else if ('signout' in d || 'forgot' in d) {
+    const unsaved = login && Object.keys(state.dirty).length;
+    if (!confirm('forgot' in d ? 'The password cannot be recovered. You can clear this device and sign in again with a GitHub token. Meals already synced come back. Changes that never synced are lost. Clear this device?'
+      : unsaved ? 'Some changes are not on GitHub yet and will be lost. Sign out anyway?' : 'Sign out and remove your meals from this device? They stay on GitHub.')) return;
+    login = null; await Vault.destroy(); location.reload();
   } else if ('csv' in d) {
     // A leading apostrophe stops spreadsheet apps from running text as a formula
     const q = v => { v = String(v ?? ''); if (/^[=+\-@\t]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };
@@ -335,10 +459,20 @@ document.addEventListener('visibilitychange', () => {
   if (day === seen) day = today(); if (week === monday(seen)) week = monday(today());
   seen = today(); if (!ed.open) render();
 });
+document.addEventListener('visibilitychange', () => { if (login) Sync.soon(document.hidden ? 0 : 300); });
+addEventListener('online', () => { if (login) Sync.soon(300); });
+ed.addEventListener('close', () => { if (stale) setTimeout(changedElsewhere); });
 
+function start(synced) {
+  $('#nav').hidden = false; render(true); navigator.storage?.persist?.();
+  if (synced) toast('Signed in. Your meals now save to GitHub.'); else Sync.quiet();
+}
 (async () => {
-  try { db = await openDB(); await load(); }
-  catch (e) { console.error(e); view.innerHTML = '<section class="pad"><h1>Storage is blocked</h1><p>Plates keeps your meals in this browser, and the browser is not allowing it. Leave private browsing or allow site data, then reload.</p></section>'; return; }
-  render(); navigator.storage?.persist?.();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+  try {
+    if (!await Vault.open()) return viewSetup();
+    if (!await Vault.resume()) return viewUnlock();
+    await load(); if (!login) { await Vault.destroy(); return viewSetup(); }
+  } catch (e) { console.error(e); view.innerHTML = '<section class="pad"><h1>Storage is blocked</h1><p>Plates needs to keep data in this browser, and the browser is not allowing it. Leave private browsing or allow site data, then reload.</p></section>'; return; }
+  start();
 })();
