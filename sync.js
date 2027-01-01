@@ -1,5 +1,6 @@
 'use strict';
 /* Saves to a private GitHub repository: data/2027-01.json for each month, data/settings.json, and photos/.
+   Also data/ingredients.json (your changes to the starter list) and data/plates.json.
    Each record carries the time it was last changed, and the newest version wins when two devices disagree. */
 const Sync = (() => {
   let running = null, again = false, timer;
@@ -43,15 +44,23 @@ const Sync = (() => {
     if (out.length) await Vault.put(out);
     return out.length > 0;
   }
+  const lists = { ingredients: [() => foods, x => cleanFood(x), 'f:'], plates: [() => recipes, x => cleanRecipe(x), 'r:'] };
+  async function mergeList(what, file) {
+    const [map, clean, k] = lists[what], out = [];
+    for (const x of (file.items || []).map(clean).filter(Boolean)) { if ((map().get(x.id)?.updated || 0) >= x.updated) continue; map().set(x.id, x); out.push([k + x.id, x]); }
+    if (out.length) await Vault.put(out); return out.length > 0;
+  }
+  const listFile = what => ({ items: [...lists[what][0]().values()].sort((a, b) => a.id.localeCompare(b.id)) });
   async function pass() {
     await check();
     let changed = false;
     const list = Object.fromEntries((await orNone(gh('/contents/data')) || []).map(f => [f.name, f.sha]));
     for (const [name, sha] of Object.entries(list)) {
       if (state.shas[name] === sha) continue;
-      const isMonth = /^\d{4}-\d\d\.json$/.test(name); if (!isMonth && name !== 'settings.json') continue;
+      const isMonth = /^\d{4}-\d\d\.json$/.test(name), what = name.replace('.json', ''), isList = Object.hasOwn(lists, what); if (!isMonth && !isList && name !== 'settings.json') continue;
       let file; try { file = JSON.parse(await (await gh('/contents/data/' + name, { raw: true })).text()); } catch (e) { if (e instanceof SyntaxError) throw fail('broken', name); throw e; }
       if (isMonth) changed = await merge(file) || changed;
+      else if (isList) changed = await mergeList(what, file) || changed;
       else if ((+file.updated || 0) > (prefs.updated || 0)) { Object.assign(prefs, cleanPrefs(file)); await Vault.put([['p', prefs]]); changed = true; }
       state.shas[name] = sha; await saveState();
     }
@@ -64,7 +73,7 @@ const Sync = (() => {
     }
     for (const [what, mark] of Object.entries({ ...state.dirty })) {
       const name = what + '.json', { lastBackup, ...shared } = prefs;
-      const text = JSON.stringify(what === 'settings' ? shared : monthFile(what), null, 2) + '\n';
+      const text = JSON.stringify(what === 'settings' ? shared : lists[what] ? listFile(what) : monthFile(what), null, 2) + '\n';
       const r = await gh('/contents/data/' + name, { method: 'PUT', body: { message: 'Update ' + what, content: await b64(text), ...(list[name] && { sha: list[name] }) } });
       state.shas[name] = r.content.sha; if (state.dirty[what] === mark) delete state.dirty[what];
       await saveState();

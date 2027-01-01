@@ -5,67 +5,66 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Plates</title>
-<meta name="description" content="Log what you eat through the day, one plate at a time.">
+<meta name="description" content="Build plates from ingredients, see their calories and macros, and hit your daily goal.">
 <meta name="theme-color" content="#1b3a94">
 <meta name="apple-mobile-web-app-title" content="Plates">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
-<link rel="stylesheet" href="app.css?v=3">
+<link rel="stylesheet" href="app.css?v=4">
 </head>
 <body>
 <nav id="nav" hidden aria-label="Main">
-  <a href="#today">Today</a><a href="#week">Week</a><a href="#plates">Plates</a><a href="#settings">Settings</a>
+  <a href="#today">Today</a><a href="#plates">Plates</a><a href="#ingredients">Ingredients</a><a href="#week">Week</a><a href="#settings">Settings</a>
 </nav>
 <p id="alert" role="alert" hidden></p>
 <main id="view" tabindex="-1"><noscript>Plates needs JavaScript to run.</noscript></main>
 
 <dialog id="editor" aria-labelledby="ed-title">
   <form id="form" method="dialog" novalidate>
-    <header class="ed-head">
-      <h2 id="ed-title">Add a plate</h2>
-      <button type="button" class="quiet" id="ed-close">Cancel</button>
-    </header>
-    <div class="ed-plate">
-      <div id="ed-preview"></div>
-      <div class="ed-photo">
-        <label class="btn" for="photo" id="photo-label">Add a photo</label>
-        <input type="file" id="photo" accept="image/*" class="vh">
-        <button type="button" class="quiet" id="photo-remove" hidden>Remove photo</button>
-      </div>
+    <header class="ed-head"><h2 id="ed-title">Build a plate</h2><button type="button" class="quiet" id="ed-close">Cancel</button></header>
+    <div><label class="field">Add an ingredient <input type="search" id="food-q" autocomplete="off" placeholder="Chicken, rice, olive oil" enterkeyhint="done"></label><div id="results"></div></div>
+    <p class="hint" id="items-hint">Search for what is on your plate, then set how many grams. Use the raw or cooked version to match how you weigh it.</p>
+    <ul id="items"></ul>
+    <div id="fit" class="fit" hidden>
+      <h3>How much should I eat?</h3>
+      <fieldset><legend>Meals left today, counting this one</legend><div class="seg" id="share"></div></fieldset>
+      <p class="hint" id="aim"></p>
+      <button type="button" class="btn" id="fit-go">Work out the grams</button>
     </div>
-    <label class="field">What did you eat?
-      <input id="name" list="names" autocomplete="off" maxlength="80" placeholder="Chicken tagine">
-    </label>
-    <datalist id="names"></datalist>
-    <p class="error" id="name-error" role="alert" hidden>Give the plate a name so you can find it again.</p>
-    <fieldset>
-      <legend>What was on it?</legend>
-      <p class="hint">Tap once for some, again for more. A fourth tap clears it.</p>
-      <div class="groups" id="groups"></div>
-    </fieldset>
-    <div class="row">
-      <label class="field">Day <input type="date" id="date" required></label>
-      <label class="field">Time <input type="time" id="time" required></label>
-    </div>
-    <fieldset>
-      <legend>Meal</legend>
-      <div class="seg" id="meal"></div>
-    </fieldset>
-    <div class="row" id="numbers" hidden>
-      <label class="field">Calories <input type="number" id="kcal" min="0" max="9999" inputmode="numeric"></label>
-      <label class="field">Protein (g) <input type="number" id="protein" min="0" max="999" inputmode="numeric"></label>
-    </div>
-    <label class="field">Note <input id="note" maxlength="200" autocomplete="off" placeholder="Optional"></label>
+    <p id="fit-note" role="status"></p>
+    <p class="hint" id="nogoal" hidden>Set your daily goal first, and the app can work out how many grams to eat.</p>
+    <label class="field">Name <input id="name" autocomplete="off" maxlength="80"></label>
+    <label class="switch" id="keep-row"><input type="checkbox" id="keep"><span>Save this plate for next time</span></label>
+    <details id="when"><summary>When: <span id="when-sum"></span></summary><div class="stack">
+      <div class="row"><label class="field">Day <input type="date" id="date"></label><label class="field">Time <input type="time" id="time"></label></div>
+      <fieldset><legend>Meal</legend><div class="seg" id="meal"></div></fieldset></div></details>
+    <details id="extras"><summary>Photo and note</summary><div class="stack">
+      <div class="photo"><div id="ed-photo"></div><label class="btn" for="photo" id="photo-label">Add a photo</label><input type="file" id="photo" accept="image/*" class="vh"><button type="button" class="quiet" id="photo-remove" hidden>Remove photo</button></div>
+      <label class="field">Note <input id="note" maxlength="200" autocomplete="off"></label></div></details>
     <footer class="ed-foot">
-      <button type="button" class="danger" id="delete" hidden>Delete plate</button>
-      <button type="submit" class="btn primary" id="save">Save plate</button>
+      <div id="totals" class="num"></div><p id="after" class="num"></p><p class="error" id="ed-error" role="alert" hidden></p>
+      <div class="ends"><button type="button" class="danger" id="delete" hidden>Delete</button><button type="submit" class="btn primary" id="save">Save</button></div>
     </footer>
   </form>
 </dialog>
+<dialog id="food" aria-labelledby="fd-title">
+  <form id="foodform" class="dform" method="dialog" novalidate>
+    <header class="ed-head"><h2 id="fd-title">New ingredient</h2><button type="button" class="quiet" id="fd-close">Cancel</button></header>
+    <label class="field">Name <input id="f-name" maxlength="60" autocomplete="off" placeholder="Chicken breast, raw"></label>
+    <label class="field">These values are for how many grams? <input type="number" id="f-per" inputmode="decimal" min="1" step="any"></label>
+    <div class="row"><label class="field">Calories <input type="number" id="f-kcal" inputmode="decimal" min="0" step="any"></label><label class="field">Protein (g) <input type="number" id="f-protein" inputmode="decimal" min="0" step="any"></label></div>
+    <div class="row"><label class="field">Carbs (g) <input type="number" id="f-carbs" inputmode="decimal" min="0" step="any"></label><label class="field">Fat (g) <input type="number" id="f-fat" inputmode="decimal" min="0" step="any"></label></div>
+    <p class="hint" id="fd-note" role="status"></p>
+    <label class="field">Usual amount (g) <input type="number" id="f-serve" inputmode="decimal" min="0" step="any" placeholder="100"></label>
+    <fieldset><legend>Do you count it in pieces?</legend><p class="hint">Optional. For example, one egg is 50 g.</p><div class="row"><label class="field">Piece <input id="f-unit" maxlength="20" autocomplete="off" placeholder="egg"></label><label class="field">Grams each <input type="number" id="f-unitG" inputmode="decimal" min="0" step="any" placeholder="50"></label></div></fieldset>
+    <footer class="ed-foot"><p class="error" id="fd-error" role="alert" hidden></p><div class="ends"><button type="button" class="danger" id="fd-delete" hidden>Delete</button><button type="submit" class="btn primary">Save ingredient</button></div></footer>
+  </form>
+</dialog>
 <div id="toast" role="status" hidden></div>
-<script src="vault.js?v=3"></script>
-<script src="sync.js?v=3"></script>
-<script src="app.js?v=3"></script>
+<script src="foods.js?v=4"></script>
+<script src="vault.js?v=4"></script>
+<script src="sync.js?v=4"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>
